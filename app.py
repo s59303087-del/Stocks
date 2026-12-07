@@ -27,9 +27,31 @@ def indicators(df):
     return c, rsi, k, dd, dif, sig
 
 
+def crossed_up(a, b, n=3):
+    # 近 n 個交易日內，a 是否由下往上穿過 b
+    return bool(((a > b) & (a.shift(1) <= b.shift(1))).iloc[-n:].any())
+
+
 def summary(code):
-    c, rsi, k, dd, dif, sig = indicators(load(code))
-    trend = "多頭" if c.rolling(5).mean().iloc[-1] > c.rolling(20).mean().iloc[-1] else "空頭"
+    df = load(code)
+    c, rsi, k, dd, dif, sig = indicators(df)
+    ma5, ma20 = c.rolling(5).mean(), c.rolling(20).mean()
+    trend = "多頭" if ma5.iloc[-1] > ma20.iloc[-1] else "空頭"
+    big_volume = bool(df["Volume"].iloc[-1] > 1.5 * df["Volume"].rolling(20).mean().iloc[-1])
+    signals = {
+        "KD黃金交叉": crossed_up(k, dd),
+        "MACD黃金交叉": crossed_up(dif, sig),
+        "RSI回升": bool(((rsi > 30) & (rsi.shift(1) <= 30)).iloc[-3:].any()),
+        "均線黃金交叉": crossed_up(ma5, ma20),
+        "放量上漲": big_volume and bool(c.iloc[-1] > c.iloc[-2]),
+    }
+    sells = {
+        "KD死亡交叉": crossed_up(dd, k),
+        "MACD死亡交叉": crossed_up(sig, dif),
+        "RSI由高檔回落": bool(((rsi < 70) & (rsi.shift(1) >= 70)).iloc[-3:].any()),
+        "均線死亡交叉": crossed_up(ma20, ma5),
+        "放量下跌": big_volume and bool(c.iloc[-1] < c.iloc[-2]),
+    }
     return {
         "代號": code,
         "收盤": round(c.iloc[-1], 2),
@@ -41,6 +63,10 @@ def summary(code):
         "MACD": round(sig.iloc[-1], 2),
         "MACD狀態": "偏多" if dif.iloc[-1] > sig.iloc[-1] else "偏空",
         "均線": trend,
+        "買進訊號分數": sum(signals.values()),
+        "賣出訊號分數": sum(sells.values()),
+        "買進訊號": "、".join(name for name, hit in signals.items() if hit) or "無",
+        "賣出訊號": "、".join(name for name, hit in sells.items() if hit) or "無",
     }
 
 
@@ -74,13 +100,19 @@ if st.button("開始分析"):
         except Exception:
             st.warning(f"抓不到 {x}，請檢查代號格式")
     if rows:
-        t = pd.DataFrame(rows).sort_values("RSI")
+        t = pd.DataFrame(rows).sort_values(["買進訊號分數", "賣出訊號分數", "RSI"], ascending=[False, True, True])
         t["狀態"] = pd.cut(t["RSI"], [0, 30, 70, 100], labels=["超賣", "中性", "過熱"])
         st.session_state["table"] = t
 
 if "table" in st.session_state:
     table = st.session_state["table"]
     st.dataframe(table, hide_index=True)
+    st.caption(
+        "買進訊號分數＝近 3 個交易日內出現的訊號數（最高 5 分）：KD 黃金交叉、MACD 黃金交叉、"
+        "RSI 由 30 以下回升、5 日線上穿 20 日線、放量上漲（成交量大於 20 日均量 1.5 倍且當日上漲）。"
+        "賣出訊號分數則反過來：KD 死亡交叉、MACD 死亡交叉、5 日線下穿 20 日線、RSI 由 70 以上回落、放量下跌。"
+        "僅供技術面參考，不是買賣建議。"
+    )
     st.download_button("下載 CSV", table.to_csv(index=False).encode("utf-8-sig"), "stock_analysis.csv")
 
     pick = st.selectbox("看哪一檔的 K 線圖", table["代號"])
