@@ -10,9 +10,21 @@ st.title("股票技術分析")
 
 @st.cache_data(ttl=3600)
 def load(code, period="1y"):
-    df = yf.download(code, period=period, progress=False)
-    df.columns = df.columns.get_level_values(0)
-    return df
+    try:
+        df = yf.download(code, period=period, progress=False)
+        if df.empty:
+            raise RuntimeError("Yahoo 沒有回傳資料（可能暫時限制連線）")
+        if isinstance(df.columns, pd.MultiIndex):
+            df.columns = df.columns.get_level_values(0)
+        return df
+    except Exception as e:
+        sid = tw_id(code)
+        if sid is None:
+            raise RuntimeError(f"Yahoo 抓取失敗：{type(e).__name__} {e}")
+        try:
+            return tw_price_from_finmind(sid, period)  # 台股備援：改用 FinMind 的股價
+        except Exception as e2:
+            raise RuntimeError(f"Yahoo 失敗（{e}）；FinMind 備援也失敗（{e2}）")
 
 
 def indicators(df):
@@ -150,6 +162,16 @@ def tw_id(code):
     return code.split(".")[0] if code.upper().endswith((".TW", ".TWO")) else None
 
 
+PERIOD_DAYS = {"1y": 400, "3y": 1100, "5y": 1850, "10y": 3700}
+
+
+def tw_price_from_finmind(sid, period):
+    df = finmind("TaiwanStockPrice", sid, PERIOD_DAYS.get(period, 400))
+    df = df.rename(columns={"open": "Open", "max": "High", "min": "Low", "close": "Close", "Trading_Volume": "Volume"})
+    df.index = pd.to_datetime(df["date"])
+    return df[["Open", "High", "Low", "Close", "Volume"]].astype(float).sort_index()
+
+
 def safe(fn, code):
     try:
         fn(code)
@@ -278,8 +300,8 @@ if st.button("開始分析"):
     for x in codes:
         try:
             rows.append(summary(x))
-        except Exception:
-            st.warning(f"抓不到 {x}，請檢查代號格式")
+        except Exception as e:
+            st.warning(f"抓不到 {x}：{e}")
     if rows:
         t = pd.DataFrame(rows)
         t["_比例"] = t["綜合分數"] / t["滿分"]
