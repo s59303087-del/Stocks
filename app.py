@@ -86,6 +86,36 @@ def backtest(code, period, fee):
     return pd.Series(out).round(1)
 
 
+def recent_cross(a, b, n=3):
+    # 每一天：近 n 個交易日內 a 是否由下往上穿過 b（1 或 0）
+    up = ((a > b) & (a.shift(1) <= b.shift(1))).astype(int)
+    return up.rolling(n, min_periods=1).max()
+
+
+def buy_score_history(df):
+    # 算出歷史上每一天的買進訊號分數，規則與表格相同
+    c, rsi, k, dd, dif, sig = indicators(df)
+    ma5, ma20 = c.rolling(5).mean(), c.rolling(20).mean()
+    rsi_up = ((rsi > 30) & (rsi.shift(1) <= 30)).astype(int).rolling(3, min_periods=1).max()
+    big_up = ((df["Volume"] > 1.5 * df["Volume"].rolling(20).mean()) & (c > c.shift(1))).astype(int)
+    return recent_cross(k, dd) + recent_cross(dif, sig) + rsi_up + recent_cross(ma5, ma20) + big_up
+
+
+def score_backtest(code, period, min_score, hold, fee):
+    # 訊號當天收盤後確認，隔天收盤買進，持有 hold 天後收盤賣出
+    df = load(code, period)
+    c = df["Close"]
+    fwd = (c.shift(-(hold + 1)) / c.shift(-1) - 1 - 2 * fee).dropna()
+    score = buy_score_history(df).reindex(fwd.index)
+    return fwd, fwd[score >= min_score]
+
+
+def stats(r):
+    if len(r) == 0:
+        return {"次數": 0, "平均報酬(%)": None, "勝率(%)": None}
+    return {"次數": len(r), "平均報酬(%)": round(r.mean() * 100, 2), "勝率(%)": round((r > 0).mean() * 100, 1)}
+
+
 text = st.text_area(
     "輸入股票代號（一行一檔；上市 .TW、上櫃 .TWO、美股直接寫代號）",
     "2330.TW\n2317.TW\n2454.TW\nAAPL",
@@ -123,3 +153,34 @@ if "table" in st.session_state:
         fee = st.number_input("每次進出成本（0.003 = 0.3%，美股可填 0）", value=0.003, format="%.4f")
         st.dataframe(backtest(pick, "5y", fee).rename("報酬率(%)"))
         st.caption("回測只代表過去，不保證未來；訊號僅供技術面參考，不是買賣建議。")
+
+    with st.expander("買進訊號分數回測（分數高的股票，之後真的比較會漲嗎？）"):
+        c1, c2, c3 = st.columns(3)
+        min_score = c1.number_input("買進分數 ≥", 1, 5, 2)
+        hold = c2.number_input("持有天數", 1, 60, 5)
+        years = c3.selectbox("回測期間", ["3y", "5y", "10y"], index=1)
+        fee2 = st.number_input("每次進出成本（美股可填 0）", value=0.003, format="%.4f")
+        alls, hits, rows = [], [], []
+        for code in table["代號"]:
+            try:
+                fwd, hit = score_backtest(code, years, min_score, hold, fee2)
+            except Exception:
+                continue
+            alls.append(fwd)
+            hits.append(hit)
+            rows.append({"代號": code, **stats(hit)})
+        if alls:
+            st.write("全部股票合併")
+            st.dataframe(
+                pd.DataFrame([
+                    {"買進條件": f"分數 ≥ {min_score}", **stats(pd.concat(hits))},
+                    {"買進條件": "任意一天買進（基準）", **stats(pd.concat(alls))},
+                ]),
+                hide_index=True,
+            )
+            st.write("各股票")
+            st.dataframe(pd.DataFrame(rows), hide_index=True)
+            st.caption(
+                "訊號當天收盤後確認，隔天收盤買進，持有指定天數後收盤賣出，並扣除進出成本。"
+                "連續多天出現訊號會重複計算，樣本數也不多，結果只供參考。"
+            )
